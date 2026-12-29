@@ -5,9 +5,9 @@
  * bằng chrome.storage.local (không sync lên tài khoản Google).
  */
 
-export const STORAGE_KEY = "captchaHybridSettings";
-export const STATS_KEY = "captchaHybridStats";
-export const LOG_KEY = "captchaHybridLog";
+export const STORAGE_KEY = "autoKompleteSettings";
+export const STATS_KEY = "autoKompleteStats";
+export const LOG_KEY = "autoKompleteLog";
 
 /** Dòng model Gemini hỗ trợ. Có thể đổi trong Cài đặt. */
 export const GEMINI_MODELS = [

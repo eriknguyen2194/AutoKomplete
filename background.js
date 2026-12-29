@@ -276,7 +276,7 @@ async function solveInTab(tabId) {
     await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: [CONTENT_FILE] });
     const frames = await chrome.scripting.executeScript({
       target: { tabId, allFrames: true },
-      func: () => globalThis.__captchaHybrid?.solveNow(),
+      func: () => globalThis.__autoKomplete?.solveNow(),
     });
     const results = frames.map((f) => f?.result).filter(Boolean);
     const hit = results.find((r) => r.ok);
@@ -374,12 +374,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 });
 
-chrome.runtime.onInstalled.addListener(async (details) => {
+chrome.runtime.onInstalled.addListener(async () => {
   const s = await getSettings();
   await setSettings(s); // ghi mặc định lần đầu
-  if (details.reason === "install") {
-    chrome.tabs.create({ url: chrome.runtime.getURL("popup.html?welcome=1") }).catch(() => {});
-  }
 });
 
 // Nạp sẵn ONNX khi trình duyệt khởi động để lần giải đầu không phải chờ model.

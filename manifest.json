@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Giải Captcha Hybrid — Gemini + PP-OCRv5",
-  "short_name": "Captcha Hybrid",
-  "version": "1.0.0",
+  "name": "AutoKomplete",
+  "short_name": "AutoKomplete",
+  "version": "2.0.1",
   "description": "Tự động giải captcha ảnh: ưu tiên Gemini (cloud), tự chuyển sang PP-OCRv5 ONNX chạy offline ngay trên máy.",
   "minimum_chrome_version": "116",
   "permissions": [
@@ -25,7 +25,7 @@
     "type": "module"
   },
   "action": {
-    "default_title": "Giải Captcha Hybrid",
+    "default_title": "AutoKomplete",
     "default_popup": "popup.html",
     "default_icon": {
       "16": "icons/icon-16.png",

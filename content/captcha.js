@@ -7,7 +7,7 @@
  */
 
 (() => {
-  if (globalThis.__captchaHybrid) return;
+  if (globalThis.__autoKomplete) return;
 
   const IMG_SELECTORS = [
     'img[src*="captcha" i]',
@@ -35,7 +35,7 @@
     "input:not([type])",
   ].join(",");
 
-  const NAME_HINT = /captcha|capcha|verify|checkcode|ma.?xac.?nhan|xac.?nhan|code|otp/i;
+  const NAME_HINT = /captcha|capcha|cvalue|verify|checkcode|ma.?xac.?nhan|xac.?nhan|code|otp/i;
 
   const MAX_SOLVED_CACHE = 50;
   const solvedBySrc = new Map(); // src -> text đã giải (tránh giải lại cùng ảnh)
@@ -44,7 +44,7 @@
   let timer = null;
   let observer = null;
 
-  const log = (...a) => console.debug("[captcha-hybrid]", ...a);
+  const log = (...a) => console.debug("[autokomplete]", ...a);
 
   /* ----------------------------- phát hiện ----------------------------- */
 
@@ -55,7 +55,17 @@
     return { w, h };
   }
 
+  function isVisible(el) {
+    if (!el || el.closest('[aria-hidden="true"], [hidden], .ant-tabs-tabpane-inactive')) return false;
+    if (typeof el.checkVisibility === "function") {
+      return el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+    }
+    const cs = getComputedStyle(el);
+    return cs.display !== "none" && cs.visibility !== "hidden" && cs.opacity !== "0";
+  }
+
   function looksLikeCaptcha(el) {
+    if (!isVisible(el)) return false;
     const r = el.getBoundingClientRect();
     if (!r.width || !r.height) return false;
     if (el.tagName === "IMG" && (!el.complete || !el.naturalWidth)) return false;
@@ -93,16 +103,17 @@
         }
       });
     }
-    return out;
+    const inDialog = out.filter((el) => el.closest('[role="dialog"], .ant-modal'));
+    return inDialog.length ? inDialog : out;
   }
 
   function findInput(img) {
     let node = img;
-    for (let depth = 0; depth < 5 && node; depth++) {
+    for (let depth = 0; depth < 10 && node; depth++) {
       const container = node.parentElement;
-      if (!container) break;
+      if (!container || container === document.body) break;
       const inputs = [...container.querySelectorAll(INPUT_SELECTORS)].filter(
-        (i) => !i.disabled && !i.readOnly && i.type !== "hidden",
+        (i) => !i.disabled && !i.readOnly && i.type !== "hidden" && isVisible(i),
       );
       if (inputs.length) {
         const hinted = inputs.find((i) => NAME_HINT.test(`${i.name} ${i.id} ${i.placeholder} ${i.className}`));
@@ -117,6 +128,7 @@
           })
           .sort((a, b) => a.d - b.d)[0].i;
       }
+      if (container.matches('[role="tabpanel"], .ant-tabs-tabpane, [role="dialog"], .ant-modal, form')) break;
       node = container;
     }
     return null;
@@ -211,8 +223,16 @@
       return { ok: false, error: e.message };
     }
 
-    if (!manual && (solvedBySrc.has(image) || inFlight.has(image))) {
+    if (!manual && solvedBySrc.has(image)) {
+      if (settings.autoFill && input && !input.value.trim()) {
+        const cached = solvedBySrc.get(image);
+        setNativeValue(input, cached);
+        return { ok: true, text: cached, engine: "cache", ms: 0, filled: true };
+      }
       return { ok: false, skipped: true, error: "Ảnh này đã giải rồi" };
+    }
+    if (!manual && inFlight.has(image)) {
+      return { ok: false, skipped: true, error: "Ảnh này đang giải" };
     }
     if (!manual) recentTimes.push(Date.now());
     inFlight.add(image);
@@ -235,7 +255,7 @@
     }
     solvedBySrc.set(image, res.text);
     if (settings.autoFill && input) {
-      input.focus();
+      if (manual) input.focus();
       setNativeValue(input, res.text);
       if (settings.autoSubmit) setTimeout(() => clickSubmit(input), 120);
     }
@@ -271,7 +291,7 @@
       observer = new MutationObserver((mutations) => {
         for (const m of mutations) {
           if (m.type === "attributes") {
-            scheduleScan(400);
+            scheduleScan(350);
             return;
           }
           if (m.addedNodes && [...m.addedNodes].some((n) => n.nodeType === 1)) {
@@ -284,7 +304,7 @@
         childList: true,
         subtree: true,
         attributes: true,
-        attributeFilter: ["src"],
+        attributeFilter: ["src", "aria-hidden", "aria-selected", "hidden"],
       });
     }
     // Quét lần đầu sau khi trang ổn định.
@@ -293,7 +313,7 @@
 
   /* --------------------------------- API nội bộ -------------------------------- */
 
-  globalThis.__captchaHybrid = {
+  globalThis.__autoKomplete = {
     solveNow: () => solveAll({ manual: true }),
     scan: () => scheduleScan(0),
     findImages: () => collectImages().length,
@@ -306,7 +326,7 @@
   });
 
   chrome.storage?.onChanged?.addListener((changes, area) => {
-    if (area === "local" && changes.captchaHybridSettings) {
+    if (area === "local" && changes.autoKompleteSettings) {
       getSettingsCached().then((s) => {
         if (s.autoSolve) {
           startAuto();
