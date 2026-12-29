@@ -8,14 +8,9 @@
  * Đầu vào ảnh luôn là ảnh thô dạng { data, width, height } với data là RGBA
  * hoặc RGB (Uint8ClampedArray / Uint8Array / Array).
  *
- * Pipeline:
- *   - mode "line" (mặc định cho captcha): chỉ chạy recognition trên toàn ảnh.
- *   - mode "auto": ảnh dài/dẹt -> "line"; còn lại -> detect từng dòng rồi rec.
- *   - mode "full": luôn detect rồi rec từng dòng.
+ * Pipeline: nhận diện trực tiếp dòng captcha (recognition + tuỳ chọn TTA).
  */
 
-const DET_MEAN = [0.485, 0.456, 0.406];
-const DET_STD = [0.229, 0.224, 0.225];
 const REC_IMG_H = 48;
 
 /* ------------------------------------------------------------------ */
@@ -82,29 +77,6 @@ function resizeRgb(src, sw, sh, dw, dh) {
     }
   }
   return out;
-}
-
-function cropRgb(src, sw, sh, x, y, w, h) {
-  const out = new Uint8Array(w * h * 3).fill(255);
-  const sx = Math.max(0, Math.min(sw, x));
-  const cw = Math.max(0, Math.min(w, sw - sx));
-  if (!cw) return out;
-  for (let row = 0; row < h; row++) {
-    const sy = Math.min(sh - 1, Math.max(0, y + row));
-    const so = (sy * sw + sx) * 3;
-    out.set(src.subarray(so, so + cw * 3), row * w * 3);
-  }
-  return out;
-}
-
-/** Ảnh xám -> nhị phân (dùng để đo độ "dày" chữ khi chọn cách crop). */
-function darkness(rgb, w, h) {
-  let dark = 0;
-  for (let i = 0; i < w * h; i++) {
-    const l = (rgb[i * 3] * 299 + rgb[i * 3 + 1] * 587 + rgb[i * 3 + 2] * 114) / 1000;
-    if (l < 128) dark++;
-  }
-  return dark / (w * h);
 }
 
 /** Độ sáng trung bình (0-255). */
@@ -210,23 +182,6 @@ function prepRec(rgb, w, h, { imgH = REC_IMG_H, maxW = 640 } = {}) {
   return { data, dims: [1, 3, imgH, rw] };
 }
 
-function prepDet(rgb, w, h, { limitSide = 960 } = {}) {
-  const scale = Math.min(1, limitSide / Math.max(w, h));
-  let dw = Math.round((w * scale) / 32) * 32;
-  let dh = Math.round((h * scale) / 32) * 32;
-  if (dw < 32) dw = 32;
-  if (dh < 32) dh = 32;
-  const resized = resizeRgb(rgb, w, h, dw, dh);
-  const area = dw * dh;
-  const data = new Float32Array(3 * area);
-  for (let i = 0; i < area; i++) {
-    for (let c = 0; c < 3; c++) {
-      data[c * area + i] = (resized[i * 3 + c] / 255 - DET_MEAN[c]) / DET_STD[c];
-    }
-  }
-  return { data, dims: [1, 3, dh, dw], dw, dh };
-}
-
 /* ------------------------------------------------------------------ */
 /* Hậu xử lý                                                           */
 /* ------------------------------------------------------------------ */
@@ -258,70 +213,6 @@ export function ctcDecode(flat, T, C, chars) {
   return { text, score };
 }
 
-/**
- * Hậu xử lý DB (detection): nhị phân hoá bản đồ xác suất, gom vùng liên thông,
- * lấy hộp bao, nới rộng theo tỉ lệ unclip. Trả về hộp theo toạ độ ảnh gốc.
- */
-function dbPostprocess(prob, pw, ph, ow, oh, { thresh = 0.3, boxThresh = 0.5, unclip = 1.7, minSize = 3 } = {}) {
-  const bin = new Uint8Array(pw * ph);
-  for (let i = 0; i < pw * ph; i++) bin[i] = prob[i] >= thresh ? 1 : 0;
-
-  const seen = new Uint8Array(pw * ph);
-  const boxes = [];
-  const stack = [];
-  for (let start = 0; start < pw * ph; start++) {
-    if (!bin[start] || seen[start]) continue;
-    stack.length = 0;
-    stack.push(start);
-    seen[start] = 1;
-    let minX = pw, maxX = 0, minY = ph, maxY = 0, sum = 0, count = 0;
-    while (stack.length) {
-      const idx = stack.pop();
-      const x = idx % pw;
-      const y = (idx / pw) | 0;
-      sum += prob[idx];
-      count++;
-      if (x < minX) minX = x;
-      if (x > maxX) maxX = x;
-      if (y < minY) minY = y;
-      if (y > maxY) maxY = y;
-      for (let dy = -1; dy <= 1; dy++) {
-        const ny = y + dy;
-        if (ny < 0 || ny >= ph) continue;
-        for (let dx = -1; dx <= 1; dx++) {
-          const nx = x + dx;
-          if (nx < 0 || nx >= pw) continue;
-          const n = ny * pw + nx;
-          if (bin[n] && !seen[n]) {
-            seen[n] = 1;
-            stack.push(n);
-          }
-        }
-      }
-    }
-    const bw = maxX - minX + 1;
-    const bh = maxY - minY + 1;
-    const score = sum / count;
-    if (bw < minSize || bh < minSize || score < boxThresh) continue;
-
-    const area = bw * bh;
-    const per = 2 * (bw + bh);
-    const d = (area * unclip) / per;
-    const sx = ow / pw;
-    const sy = oh / ph;
-    const x0 = Math.max(0, Math.floor((minX - d) * sx));
-    const y0 = Math.max(0, Math.floor((minY - d) * sy));
-    const x1 = Math.min(ow, Math.ceil((maxX + d + 1) * sx));
-    const y1 = Math.min(oh, Math.ceil((maxY + d + 1) * sy));
-    if (x1 - x0 < 2 || y1 - y0 < 2) continue;
-    boxes.push({ x: x0, y: y0, w: x1 - x0, h: y1 - y0, score });
-  }
-
-  // Thứ tự đọc: trên -> dưới, trái -> phải (gộp dòng theo tâm dọc)
-  boxes.sort((a, b) => a.y + a.h / 2 - (b.y + b.h / 2) || a.x - b.x);
-  return boxes;
-}
-
 /* ------------------------------------------------------------------ */
 /* Engine                                                              */
 /* ------------------------------------------------------------------ */
@@ -341,7 +232,6 @@ export function parseDict(text) {
 /**
  * @param {object} opts
  * @param {object} opts.ort            onnxruntime (web hoặc node)
- * @param {Uint8Array|string} opts.det  model det (bytes hoặc URL)
  * @param {Uint8Array|string} opts.rec  model rec (bytes hoặc URL)
  * @param {string} opts.dict            nội dung file dict
  * @param {number} [opts.maxWidth]      chiều rộng tối đa khi rec (mặc định 640)
@@ -352,10 +242,9 @@ export function createOcrEngine(opts) {
   if (!ort) throw new Error("Thiếu onnxruntime");
   const chars = parseDict(dict);
 
-  let detSession = null;
   let recSession = null;
   let loading = null;
-  const stats = { detMs: 0, recMs: 0, calls: 0 };
+  const stats = { recMs: 0, calls: 0 };
 
   async function createSession(src, label) {
     const t0 = Date.now();
@@ -376,11 +265,10 @@ export function createOcrEngine(opts) {
   }
 
   async function load() {
-    if (recSession && (!opts.det || detSession)) return;
+    if (recSession) return;
     if (loading) return loading;
     loading = (async () => {
       recSession = await createSession(opts.rec, "rec");
-      if (opts.det) detSession = await createSession(opts.det, "det");
     })();
     try {
       await loading;
@@ -403,75 +291,41 @@ export function createOcrEngine(opts) {
     return ctcDecode(res.data, T, C, chars);
   }
 
-  async function runDet(rgb, w, h) {
-    if (!detSession) return null;
-    const t0 = Date.now();
-    const { data, dims, dw, dh } = prepDet(rgb, w, h);
-    const input = new ort.Tensor("float32", data, dims);
-    const out = await detSession.run({ [detSession.inputNames[0]]: input });
-    const res = out[detSession.outputNames[0]];
-    const dimsOut = res.dims;
-    const ph = dimsOut[dimsOut.length - 2];
-    const pw = dimsOut[dimsOut.length - 1];
-    stats.detMs += Date.now() - t0;
-    // Một số bản export trả về [1,1,H,W] chứ không phải H/4 => dùng đúng kích thước thật.
-    void dw;
-    void dh;
-    return dbPostprocess(res.data, pw, ph, w, h);
-  }
-
   /**
-   * Nhận diện text trong ảnh.
+   * Nhận diện text trong ảnh captcha một dòng.
    * @param {{data: Uint8ClampedArray|Uint8Array, width:number, height:number}} image
-   * @param {{mode?: "line"|"auto"|"full", join?: "none"|"space"|"newline"}} [options]
+   * @param {{tta?: boolean, autoInvert?: boolean, join?: "none"|"space"|"newline"}} [options]
    */
   async function recognize(image, options = {}) {
     await load();
     const t0 = Date.now();
-    const mode = options.mode || "auto";
     const join = options.join || "none";
     const rgb = toRgb(image);
     const w = image.width;
     const h = image.height;
 
-    const useDet = mode === "full" || (mode === "auto" && detSession && w / h < 2.5 && h / w < 1.2);
-
     const lines = [];
-    if (useDet) {
-      const boxes = (await runDet(rgb, w, h)) || [];
-      if (!boxes.length) {
-        const whole = await runRec(rgb, w, h);
-        if (whole.text) lines.push({ text: whole.text, score: whole.score, box: { x: 0, y: 0, w, h } });
-      } else {
-        for (const b of boxes) {
-          const cropped = cropRgb(rgb, w, h, b.x, b.y, b.w, b.h);
-          const r = await runRec(cropped, b.w, b.h);
-          if (r.text) lines.push({ text: r.text, score: r.score, box: b });
-        }
-      }
-    } else {
-      const candidates = [];
-      const variants = [];
-      const bright = meanLuma(rgb, w, h);
-      const base = bright < 110 && options.autoInvert !== false ? invertRgb(rgb) : rgb;
-      variants.push({ rgb: base, w, h, tag: "base" });
-      if (options.tta) {
-        const pad = Math.max(4, Math.round(h * 0.08));
-        const p = padRgb(base, w, h, pad);
-        variants.push({ rgb: p.rgb, w: p.w, h: p.h, tag: "pad" });
-        variants.push({ rgb: grayStretch(base, w, h), w, h, tag: "gray" });
-        variants.push({ rgb: median3(base, w, h), w, h, tag: "med" });
-      }
-      for (const v of variants) {
-        const r = await runRec(v.rgb, v.w, v.h, v.imgH);
-        r.tag = v.tag;
-        if (r.text) candidates.push(r);
-      }
-      if (candidates.length) {
-        candidates.sort((a, b) => b.score - a.score || b.text.length - a.text.length);
-        const best = candidates[0];
-        lines.push({ text: best.text, score: best.score, box: { x: 0, y: 0, w, h }, tag: best.tag });
-      }
+    const candidates = [];
+    const variants = [];
+    const bright = meanLuma(rgb, w, h);
+    const base = bright < 110 && options.autoInvert !== false ? invertRgb(rgb) : rgb;
+    variants.push({ rgb: base, w, h, tag: "base" });
+    if (options.tta) {
+      const pad = Math.max(4, Math.round(h * 0.08));
+      const p = padRgb(base, w, h, pad);
+      variants.push({ rgb: p.rgb, w: p.w, h: p.h, tag: "pad" });
+      variants.push({ rgb: grayStretch(base, w, h), w, h, tag: "gray" });
+      variants.push({ rgb: median3(base, w, h), w, h, tag: "med" });
+    }
+    for (const v of variants) {
+      const r = await runRec(v.rgb, v.w, v.h, v.imgH);
+      r.tag = v.tag;
+      if (r.text) candidates.push(r);
+    }
+    if (candidates.length) {
+      candidates.sort((a, b) => b.score - a.score || b.text.length - a.text.length);
+      const best = candidates[0];
+      lines.push({ text: best.text, score: best.score, box: { x: 0, y: 0, w, h }, tag: best.tag });
     }
 
     stats.calls++;
@@ -481,7 +335,6 @@ export function createOcrEngine(opts) {
       text,
       lines,
       ms: Date.now() - t0,
-      detMs: stats.detMs,
       recMs: stats.recMs,
     };
   }
@@ -497,11 +350,9 @@ export function createOcrEngine(opts) {
     },
     async dispose() {
       await recSession?.release?.();
-      await detSession?.release?.();
       recSession = null;
-      detSession = null;
     },
   };
 }
 
-export const __internal = { resizeRgb, cropRgb, prepRec, prepDet, dbPostprocess, darkness };
+export const __internal = { resizeRgb, prepRec };

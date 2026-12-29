@@ -12,7 +12,7 @@
         <img src="icons/icon-48.png" alt="" width="28" height="28" />
         <div>
           <h1>AutoKomplete</h1>
-          <p class="sub">Gemini → PP-OCRv5 (offline)</p>
+          <p class="sub">PP-OCRv5 (offline) • tuỳ chọn Gemini</p>
         </div>
       </div>
       <span id="enginePill" class="pill pill--muted">chưa rõ</span>
@@ -20,7 +20,7 @@
 
     <div id="welcome" class="banner" hidden>
       <strong>Cài đặt lần đầu</strong>
-      <p>Nhập Gemini API key để dùng cloud, hoặc bỏ trống và dùng PP-OCRv5 chạy ngay trên máy.</p>
+      <p>Mặc định chạy PP-OCRv5 offline ngay trên máy. Muốn dùng Gemini cloud, nhập API key trong Cài đặt.</p>
     </div>
 
     <nav class="tabs" role="tablist">
@@ -69,23 +69,26 @@
             <input id="apiKey" type="password" placeholder="AIza..." autocomplete="off" spellcheck="false" />
             <button id="toggleKey" class="btn btn--ghost" type="button" title="Hiện/ẩn">👁</button>
           </div>
-          <small>Lấy key tại aistudio.google.com/apikey. Key chỉ lưu trên máy này.</small>
+          <small id="apiKeyHint">Lấy key tại aistudio.google.com/apikey. Lưu cục bộ, mã hoá SHA-256.</small>
         </label>
 
-        <div class="row row--2">
-          <label class="field">
-            <span>Model Gemini</span>
+        <label class="field">
+          <span>Chế độ hoạt động</span>
+          <select id="mode">
+            <option value="local">PP-OCRv5 (mặc định, offline)</option>
+            <option value="auto">Auto: Gemini → PP-OCRv5</option>
+            <option value="cloud">Chỉ Gemini</option>
+          </select>
+        </label>
+
+        <label class="field">
+          <span>Model Gemini</span>
+          <div class="row">
             <select id="model"></select>
-          </label>
-          <label class="field">
-            <span>Chế độ</span>
-            <select id="mode">
-              <option value="auto">Auto: cloud → máy</option>
-              <option value="cloud">Chỉ Gemini</option>
-              <option value="local">Chỉ PP-OCRv5</option>
-            </select>
-          </label>
-        </div>
+            <button id="fetchModels" class="btn btn--ghost" type="button" title="Tải model theo API key">↻</button>
+          </div>
+          <input id="modelCustom" type="text" placeholder="Nhập model code name (vd: gemini-3.5-flash-lite)" autocomplete="off" spellcheck="false" hidden />
+        </label>
 
         <div class="grid">
           <label class="switch"><input type="checkbox" id="tta" /><span>TTA (chính xác hơn)</span></label>

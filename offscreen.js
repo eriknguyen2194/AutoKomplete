@@ -23,7 +23,6 @@ ort.env.logLevel = "error";
 const MODEL_DIR = "models/ppocrv5";
 let engine = null;
 let enginePromise = null;
-let lastError = null;
 let loadMs = 0;
 
 async function fetchBytes(path) {
@@ -58,7 +57,6 @@ async function getEngine() {
     return engine;
   })().catch((e) => {
     enginePromise = null;
-    lastError = e.message;
     throw e;
   });
   return enginePromise;
@@ -120,17 +118,6 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return true;
   }
 
-  if (msg.type === "status") {
-    sendResponse({
-      ok: true,
-      ready: !!engine,
-      loading: !!enginePromise && !engine,
-      loadMs,
-      error: lastError,
-    });
-    return true;
-  }
-
   if (msg.type === "ocr") {
     enqueue(async () => {
       const t0 = Date.now();
@@ -138,16 +125,13 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         const eng = await getEngine();
         const raw = await toImageData(msg.image);
         const img = downscale(raw);
-        // Captcha là một dòng chữ -> mặc định "line" (nhanh, chính xác hơn det).
-        const mode = msg.mode || "line";
-        const out = await eng.recognize(img, { mode, tta: msg.tta !== false, join: mode === "line" ? "none" : " " });
+        const out = await eng.recognize(img, { tta: msg.tta !== false, join: "none" });
         sendResponse({
           ok: true,
           text: out.text,
           raw: out.text,
           score: out.lines?.[0]?.score ?? 0,
           chars: eng.chars.length,
-          mode,
           ms: Date.now() - t0,
           lines: out.lines?.map((l) => ({ text: l.text, score: l.score })) ?? [],
         });

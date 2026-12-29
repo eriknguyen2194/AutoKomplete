@@ -7,13 +7,15 @@
  */
 
 import {
+  DEFAULT_PROMPT,
   getSettings,
   setSettings,
+  getApiKey,
+  buildGeminiRequest,
+  parseGeminiModels,
   bumpStats,
   pushLog,
-  getStats,
   normalizeCaptcha,
-  dataUrlToBase64,
   withTimeout,
   GEMINI_ENDPOINT,
 } from "./shared/config.js";
@@ -109,49 +111,17 @@ function geminiErrorMessage(status, detail) {
   return detail || `Gemini lỗi ${status}`;
 }
 
-async function solveWithGemini(image, s) {
-  if (!s.geminiApiKey) {
-    const err = new Error("Chưa nhập Gemini API key");
-    err.code = "no-key";
-    throw err;
-  }
-  const { base64, mime } = dataUrlToBase64(image);
-  const url = `${GEMINI_ENDPOINT}/${encodeURIComponent(s.geminiModel)}:generateContent`;
-
-  const body = {
-    contents: [
-      {
-        role: "user",
-        parts: [{ text: s.geminiPrompt }, { inline_data: { mime_type: mime, data: base64 } }],
-      },
-    ],
-    generationConfig: {
-      temperature: 0,
-      topP: 0,
-      maxOutputTokens: 256,
-      candidateCount: 1,
-    },
-    safetySettings: [
-      "HARM_CATEGORY_HARASSMENT",
-      "HARM_CATEGORY_HATE_SPEECH",
-      "HARM_CATEGORY_SEXUALLY_EXPLICIT",
-      "HARM_CATEGORY_DANGEROUS_CONTENT",
-    ].map((category) => ({ category, threshold: "BLOCK_NONE" })),
-  };
-  // Chỉ dòng 2.5 mới nhận thinkingConfig; tắt "suy nghĩ" cho nhanh & rẻ.
-  if (/^gemini-2\.5/.test(s.geminiModel)) {
-    body.generationConfig.thinkingConfig = { thinkingBudget: 0 };
-  }
-
-  const t0 = Date.now();
+async function geminiFetch(url, { method = "GET", apiKey, body, timeoutMs }) {
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), s.cloudTimeoutMs);
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   let res;
   try {
+    const headers = { "x-goog-api-key": apiKey };
+    if (body !== undefined) headers["Content-Type"] = "application/json";
     res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-goog-api-key": s.geminiApiKey },
-      body: JSON.stringify(body),
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
       signal: ctrl.signal,
     });
   } catch (e) {
@@ -162,17 +132,31 @@ async function solveWithGemini(image, s) {
   } finally {
     clearTimeout(timer);
   }
-
   if (!res.ok) {
     const payload = await res.json().catch(() => null);
-    const detail = payload?.error?.message || "";
-    const err = new Error(geminiErrorMessage(res.status, detail));
+    const err = new Error(geminiErrorMessage(res.status, payload?.error?.message || ""));
     err.code = `cloud-${res.status}`;
     err.status = res.status;
     throw err;
   }
+  return res.json().catch(() => null);
+}
 
-  const data = await res.json().catch(() => null);
+async function solveWithGemini(image, s, apiKey, { prompt = DEFAULT_PROMPT } = {}) {
+  if (!apiKey) {
+    const err = new Error("Chưa nhập Gemini API key");
+    err.code = "no-key";
+    throw err;
+  }
+  const { modelId, body } = buildGeminiRequest(image, s.geminiModel, { prompt });
+  if (!modelId) {
+    const err = new Error("Chưa nhập model Gemini");
+    err.code = "no-model";
+    throw err;
+  }
+  const url = `${GEMINI_ENDPOINT}/${encodeURIComponent(modelId)}:generateContent`;
+  const t0 = Date.now();
+  const data = await geminiFetch(url, { method: "POST", apiKey, body, timeoutMs: s.cloudTimeoutMs });
   const candidate = data?.candidates?.[0];
   if (!candidate) {
     const blocked = data?.promptFeedback?.blockReason;
@@ -194,6 +178,18 @@ async function solveWithGemini(image, s) {
     throw err;
   }
   return { text, engine: "gemini", ms: Date.now() - t0, raw };
+}
+
+async function fetchGeminiModels(s, apiKey) {
+  if (!apiKey) {
+    const err = new Error("Chưa nhập Gemini API key");
+    err.code = "no-key";
+    throw err;
+  }
+  const data = await geminiFetch(`${GEMINI_ENDPOINT}?pageSize=1000`, { apiKey, timeoutMs: s.cloudTimeoutMs });
+  const models = parseGeminiModels(data);
+  await setSettings({ fetchedModels: models });
+  return models;
 }
 
 /* ------------------------------------------------------------------ */
@@ -240,13 +236,14 @@ async function solveCaptcha(image, opts = {}) {
   if (!image) return { ok: false, attempts: [], error: "Thiếu ảnh captcha" };
   const s = await getSettings();
   const mode = opts.mode || s.mode;
+  const apiKey = mode === "local" ? "" : await getApiKey();
   const order =
-    mode === "local" ? ["local"] : mode === "cloud" ? ["cloud"] : s.geminiApiKey ? ["cloud", "local"] : ["local"];
+    mode === "local" ? ["local"] : mode === "cloud" ? ["cloud"] : apiKey ? ["cloud", "local"] : ["local"];
   const attempts = [];
 
   for (const backend of order) {
     try {
-      const out = backend === "cloud" ? await solveWithGemini(image, s) : await solveWithLocal(image, s);
+      const out = backend === "cloud" ? await solveWithGemini(image, s, apiKey) : await solveWithLocal(image, s);
       attempts.push({ backend, ok: true, ms: out.ms });
       await bumpStats(backend === "cloud" ? { cloud: 1, lastMs: out.ms } : { local: 1, lastMs: out.ms });
       if (s.debug) await pushLog({ ok: true, backend, text: out.text, ms: out.ms, src: opts.source });
@@ -323,19 +320,17 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     case "WARM_LOCAL":
       return reply(warmLocal().then(() => ({ ok: true })), sendResponse);
 
-    case "LOCAL_STATUS":
-      return reply(
-        offscreenCall("status", {}, 10000).then((r) => ({ ok: true, ...r })),
-        sendResponse,
-      );
-
     case "TEST_CLOUD": {
+      if (sender?.tab) {
+        sendResponse({ ok: false, error: "Forbidden" });
+        return;
+      }
       // 1x1 PNG + prompt tối giản: kiểm tra key + model + multimodal có gọi được không.
       const px =
         "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==";
       return reply(
-        getSettings().then((s) =>
-          solveWithGemini(px, { ...s, geminiPrompt: "Reply OK", alnumOnly: false }).then(
+        Promise.all([getSettings(), getApiKey()]).then(([s, apiKey]) =>
+          solveWithGemini(px, { ...s, alnumOnly: false }, apiKey, { prompt: "Reply OK" }).then(
             () => ({ ok: true }),
             (e) => ({ ok: false, error: e.message, code: e.code }),
           ),
@@ -344,7 +339,26 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       );
     }
 
+    case "FETCH_MODELS":
+      if (sender?.tab) {
+        sendResponse({ ok: false, error: "Forbidden" });
+        return;
+      }
+      return reply(
+        Promise.all([getSettings(), getApiKey()]).then(([s, apiKey]) =>
+          fetchGeminiModels(s, apiKey).then(
+            (models) => ({ ok: true, models }),
+            (e) => ({ ok: false, error: e.message, code: e.code }),
+          ),
+        ),
+        sendResponse,
+      );
+
     case "SOLVE_TAB":
+      if (sender?.tab) {
+        sendResponse({ ok: false, error: "Forbidden" });
+        return;
+      }
       return reply(
         (async () => {
           const tabId = msg.tabId ?? (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.id;
@@ -360,21 +374,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     case "GET_SETTINGS":
       return reply(getSettings().then((s) => ({ ok: true, settings: s })), sendResponse);
 
-    case "SET_SETTINGS":
-      return reply(setSettings(msg.patch || {}).then((s) => ({ ok: true, settings: s })), sendResponse);
-
-    case "GET_STATE":
-      return reply(
-        Promise.all([getSettings(), getStats()]).then(([settings, stats]) => ({ ok: true, settings, stats })),
-        sendResponse,
-      );
-
     default:
       return;
   }
 });
 
 chrome.runtime.onInstalled.addListener(async () => {
+  await getApiKey(); // chuyển API key cũ (nếu có) sang kho mã hoá
   const s = await getSettings();
   await setSettings(s); // ghi mặc định lần đầu
 });

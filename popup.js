@@ -2,7 +2,20 @@
  * Popup: cầu nối UI ↔ background. Không tự gọi Gemini/ONNX ở đây.
  */
 
-import { getSettings, setSettings, getStats, readLog, LOG_KEY, GEMINI_MODELS } from "./shared/config.js";
+import {
+  getSettings,
+  setSettings,
+  getApiKey,
+  getApiKeyMeta,
+  setApiKey,
+  getStats,
+  readLog,
+  LOG_KEY,
+  GEMINI_MODELS,
+} from "./shared/config.js";
+
+const CUSTOM_MODEL = "__custom__";
+const DEFAULT_KEY_HINT = "Lấy key tại aistudio.google.com/apikey. Lưu cục bộ, mã hoá SHA-256.";
 
 const $ = (id) => document.getElementById(id);
 
@@ -17,8 +30,11 @@ const el = {
   autoSolve: $("autoSolve"),
   autoFill: $("autoFill"),
   apiKey: $("apiKey"),
+  apiKeyHint: $("apiKeyHint"),
   toggleKey: $("toggleKey"),
   model: $("model"),
+  modelCustom: $("modelCustom"),
+  fetchModels: $("fetchModels"),
   mode: $("mode"),
   tta: $("tta"),
   alnumOnly: $("alnumOnly"),
@@ -37,6 +53,9 @@ const el = {
 };
 
 let settings = null;
+let currentApiKey = "";
+let apiKeyMeta = { hasKey: false, sha256: "" };
+let fetchSeq = 0;
 
 /* ------------------------------- tiện ích UI ------------------------------- */
 
@@ -74,24 +93,84 @@ document.querySelectorAll(".tab").forEach((tab) => {
 
 /* ------------------------------- settings -------------------------------- */
 
-async function load() {
-  settings = await getSettings();
+function updateApiKeyHint() {
+  el.apiKeyHint.textContent = apiKeyMeta.hasKey
+    ? `Đã mã hoá cục bộ (SHA-256: ${apiKeyMeta.sha256.slice(0, 12)}…).`
+    : DEFAULT_KEY_HINT;
+}
 
-  for (const m of GEMINI_MODELS) {
+function renderModels(models, selectedModel) {
+  const list = models?.length ? models : GEMINI_MODELS;
+  el.model.replaceChildren();
+  for (const m of list) {
     const opt = document.createElement("option");
     opt.value = m;
     opt.textContent = m;
     el.model.append(opt);
   }
-  if (!GEMINI_MODELS.includes(settings.geminiModel)) {
-    const opt = document.createElement("option");
-    opt.value = settings.geminiModel;
-    opt.textContent = settings.geminiModel;
-    el.model.append(opt);
-  }
+  const customOpt = document.createElement("option");
+  customOpt.value = CUSTOM_MODEL;
+  customOpt.textContent = "Nhập thủ công…";
+  el.model.append(customOpt);
 
-  el.apiKey.value = settings.geminiApiKey || "";
-  el.model.value = settings.geminiModel;
+  if (selectedModel && list.includes(selectedModel)) {
+    el.model.value = selectedModel;
+    el.modelCustom.hidden = true;
+  } else {
+    el.model.value = CUSTOM_MODEL;
+    el.modelCustom.value = selectedModel || "";
+    el.modelCustom.hidden = false;
+  }
+}
+
+async function saveApiKeyFromInput() {
+  const key = el.apiKey.value.trim();
+  if (key === currentApiKey) return { key, changed: false };
+  apiKeyMeta = await setApiKey(key);
+  currentApiKey = key;
+  updateApiKeyHint();
+  updateEnginePill();
+  return { key, changed: true };
+}
+
+async function fetchModels({ silent = false } = {}) {
+  await saveApiKeyFromInput();
+  if (!currentApiKey) {
+    if (!silent) el.testHint.textContent = "✕ Nhập Gemini API key trước khi tải model.";
+    return;
+  }
+  const seq = ++fetchSeq;
+  el.fetchModels.disabled = true;
+  if (!silent) el.testHint.textContent = "Đang tải danh sách model theo API key…";
+  try {
+    const res = await chrome.runtime.sendMessage({ type: "FETCH_MODELS" });
+    if (seq !== fetchSeq) return;
+    if (!res?.ok) {
+      if (!silent) el.testHint.textContent = `✕ ${res?.error || "Không tải được danh sách model"}`;
+      return;
+    }
+    const list = res.models || [];
+    settings.fetchedModels = list;
+    if (!settings.geminiModel && list.length) {
+      settings = await setSettings({ geminiModel: list[0] });
+    }
+    renderModels(list, settings.geminiModel);
+    if (!silent) el.testHint.textContent = `✓ Đã tải ${list.length} model từ API key.`;
+  } catch (e) {
+    if (seq === fetchSeq && !silent) el.testHint.textContent = `✕ ${e.message}`;
+  } finally {
+    if (seq === fetchSeq) el.fetchModels.disabled = false;
+  }
+}
+
+async function load() {
+  const [loadedSettings, key, meta] = await Promise.all([getSettings(), getApiKey(), getApiKeyMeta()]);
+  settings = loadedSettings;
+  currentApiKey = key;
+  apiKeyMeta = meta;
+
+  el.apiKey.value = currentApiKey;
+  renderModels(settings.fetchedModels, settings.geminiModel);
   el.mode.value = settings.mode;
   el.tta.checked = !!settings.tta;
   el.alnumOnly.checked = !!settings.alnumOnly;
@@ -101,15 +180,20 @@ async function load() {
   el.debug.checked = !!settings.debug;
 
   el.version.textContent = `v${chrome.runtime.getManifest().version}`;
-  el.welcome.hidden = !(new URLSearchParams(location.search).get("welcome") === "1" || !settings.geminiApiKey);
+  el.welcome.hidden = new URLSearchParams(location.search).get("welcome") !== "1";
 
+  updateApiKeyHint();
   updateEnginePill();
   await renderStats();
+
+  if (apiKeyMeta.hasKey && !(settings.fetchedModels?.length)) {
+    fetchModels({ silent: true });
+  }
 }
 
 function updateEnginePill() {
-  if (settings.mode === "local") return setPill("chỉ PP-OCRv5", "muted");
-  if (!settings.geminiApiKey) return setPill("offline (chưa có key)", "muted");
+  if (settings.mode === "local") return setPill("PP-OCRv5 (offline)", "ok");
+  if (!apiKeyMeta.hasKey) return setPill("offline (chưa có key)", "muted");
   if (settings.mode === "cloud") return setPill("chỉ Gemini", "ok");
   setPill("Gemini → PP-OCRv5", "ok");
 }
@@ -129,13 +213,38 @@ bindCheck(el.autoFill, "autoFill");
 bindCheck(el.autoSubmit, "autoSubmit");
 bindCheck(el.debug, "debug");
 
-el.apiKey.addEventListener("change", () => {
-  const key = el.apiKey.value.trim();
-  save({ geminiApiKey: key });
-  el.welcome.hidden = !!key;
+el.apiKey.addEventListener("change", async () => {
+  const { key } = await saveApiKeyFromInput();
+  if (key) {
+    await fetchModels({ silent: false });
+  } else {
+    await save({ fetchedModels: [] });
+    renderModels([], settings.geminiModel);
+  }
 });
 
-el.model.addEventListener("change", () => save({ geminiModel: el.model.value }));
+el.fetchModels.addEventListener("click", () => fetchModels({ silent: false }));
+
+el.model.addEventListener("change", () => {
+  if (el.model.value === CUSTOM_MODEL) {
+    el.modelCustom.hidden = false;
+    el.modelCustom.value = settings.geminiModel || "";
+    el.modelCustom.focus();
+    el.modelCustom.select();
+    return;
+  }
+  el.modelCustom.hidden = true;
+  save({ geminiModel: el.model.value });
+});
+
+el.modelCustom.addEventListener("change", async () => {
+  const code = el.modelCustom.value.trim().replace(/^models\//, "");
+  if (!code) return;
+  el.modelCustom.value = code;
+  await save({ geminiModel: code });
+  renderModels(settings.fetchedModels, code);
+});
+
 el.mode.addEventListener("change", () => save({ mode: el.mode.value }));
 
 el.toggleKey.addEventListener("click", () => {
@@ -168,10 +277,12 @@ el.testCloud.addEventListener("click", async () => {
   el.testCloud.disabled = true;
   el.testHint.textContent = "Đang gọi Gemini…";
   try {
-    const key = el.apiKey.value.trim();
-    if (key !== (settings.geminiApiKey || "")) {
-      await save({ geminiApiKey: key });
-      el.welcome.hidden = !!key;
+    await saveApiKeyFromInput();
+    if (!el.modelCustom.hidden) {
+      const code = el.modelCustom.value.trim().replace(/^models\//, "");
+      if (code && code !== settings.geminiModel) {
+        await save({ geminiModel: code });
+      }
     }
     const res = await chrome.runtime.sendMessage({ type: "TEST_CLOUD" });
     if (res?.ok) {

@@ -3,7 +3,7 @@
  *
  * Chạy trong isolated world. Không dùng thư viện ngoài. Tự giải khi captcha
  * xuất hiện/đổi ảnh (nếu bật "Tự động giải" trong popup), và luôn sẵn sàng cho
- * lệnh giải thủ công từ popup (message SOLVE_HERE).
+ * lệnh giải thủ công từ popup (qua __autoKomplete.solveNow()).
  */
 
 (() => {
@@ -205,9 +205,14 @@
     return chrome.runtime.sendMessage({ type: "SOLVE", image, mode: settings.mode, source: location.href });
   }
 
-  async function getSettingsCached() {
+  const DEFAULT_CONTENT_SETTINGS = { mode: "local", autoSolve: true, autoFill: true, autoSubmit: false, maxPerMinute: 12, debug: false };
+  let cachedSettings = null;
+
+  async function getSettingsCached({ force = false } = {}) {
+    if (!force && cachedSettings) return cachedSettings;
     const res = await chrome.runtime.sendMessage({ type: "GET_SETTINGS" }).catch(() => null);
-    return res?.settings || { mode: "auto", autoFill: true, autoSubmit: false, maxPerMinute: 12, debug: false };
+    cachedSettings = res?.settings || DEFAULT_CONTENT_SETTINGS;
+    return cachedSettings;
   }
 
   async function solveElement(img, { manual = false } = {}) {
@@ -315,19 +320,12 @@
 
   globalThis.__autoKomplete = {
     solveNow: () => solveAll({ manual: true }),
-    scan: () => scheduleScan(0),
-    findImages: () => collectImages().length,
   };
-
-  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-    if (msg?.type !== "SOLVE_HERE") return;
-    solveAll({ manual: true }).then(sendResponse, (e) => sendResponse({ ok: false, error: e.message }));
-    return true;
-  });
 
   chrome.storage?.onChanged?.addListener((changes, area) => {
     if (area === "local" && changes.autoKompleteSettings) {
-      getSettingsCached().then((s) => {
+      cachedSettings = null;
+      getSettingsCached({ force: true }).then((s) => {
         if (s.autoSolve) {
           startAuto();
         } else {

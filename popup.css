@@ -337,6 +337,14 @@ select:focus {
   margin-bottom: 6px;
 }
 
+#fetchModels {
+  flex: none;
+}
+
+#modelCustom {
+  margin-top: 6px;
+}
+
 .log {
   list-style: none;
   margin: 0;
