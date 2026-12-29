@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Giải Captcha Hybrid</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header class="top">
+      <div class="brand">
+        <img src="icons/icon-48.png" alt="" width="28" height="28" />
+        <div>
+          <h1>Captcha Hybrid</h1>
+          <p class="sub">Gemini → PP-OCRv5 (offline)</p>
+        </div>
+      </div>
+      <span id="enginePill" class="pill pill--muted">chưa rõ</span>
+    </header>
+
+    <div id="welcome" class="banner" hidden>
+      <strong>Cài đặt lần đầu</strong>
+      <p>Nhập Gemini API key để dùng cloud, hoặc bỏ trống và dùng PP-OCRv5 chạy ngay trên máy.</p>
+    </div>
+
+    <nav class="tabs" role="tablist">
+      <button class="tab is-active" data-tab="solve" role="tab">Giải captcha</button>
+      <button class="tab" data-tab="settings" role="tab">Cài đặt</button>
+      <button class="tab" data-tab="log" role="tab">Nhật ký</button>
+    </nav>
+
+    <main>
+      <!-- ------------------------------- SOLVE ------------------------------- -->
+      <section id="pane-solve" class="pane is-active">
+        <button id="solveBtn" class="btn btn--primary btn--block">
+          <span class="btn-label">Giải captcha ở tab này</span>
+        </button>
+        <p class="hint" id="solveHint">Mở trang có captcha, rồi bấm nút trên.</p>
+
+        <div id="result" class="result" hidden>
+          <div class="result-text" id="resultText"></div>
+          <div class="result-meta" id="resultMeta"></div>
+        </div>
+
+        <div class="grid">
+          <label class="switch">
+            <input type="checkbox" id="autoSolve" />
+            <span>Tự động giải</span>
+          </label>
+          <label class="switch">
+            <input type="checkbox" id="autoFill" />
+            <span>Tự điền ô captcha</span>
+          </label>
+        </div>
+
+        <dl class="stats">
+          <div><dt>Gemini</dt><dd id="statCloud">0</dd></div>
+          <div><dt>PP-OCRv5</dt><dd id="statLocal">0</dd></div>
+          <div><dt>Thất bại</dt><dd id="statFail">0</dd></div>
+          <div><dt>TB gần nhất</dt><dd id="statMs">—</dd></div>
+        </dl>
+      </section>
+
+      <!-- ------------------------------ SETTINGS ----------------------------- -->
+      <section id="pane-settings" class="pane">
+        <label class="field">
+          <span>Gemini API key</span>
+          <div class="row">
+            <input id="apiKey" type="password" placeholder="AIza..." autocomplete="off" spellcheck="false" />
+            <button id="toggleKey" class="btn btn--ghost" type="button" title="Hiện/ẩn">👁</button>
+          </div>
+          <small>Lấy key tại aistudio.google.com/apikey. Key chỉ lưu trên máy này.</small>
+        </label>
+
+        <div class="row row--2">
+          <label class="field">
+            <span>Model Gemini</span>
+            <select id="model"></select>
+          </label>
+          <label class="field">
+            <span>Chế độ</span>
+            <select id="mode">
+              <option value="auto">Auto: cloud → máy</option>
+              <option value="cloud">Chỉ Gemini</option>
+              <option value="local">Chỉ PP-OCRv5</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="grid">
+          <label class="switch"><input type="checkbox" id="tta" /><span>TTA (chính xác hơn)</span></label>
+          <label class="switch"><input type="checkbox" id="alnumOnly" /><span>Chỉ chữ &amp; số</span></label>
+          <label class="switch"><input type="checkbox" id="autoSubmit" /><span>Tự bấm nút gửi</span></label>
+          <label class="switch"><input type="checkbox" id="debug" /><span>Ghi nhật ký</span></label>
+        </div>
+
+        <div class="row row--2">
+          <button id="testCloud" class="btn btn--ghost" type="button">Kiểm tra Gemini</button>
+          <button id="warmLocal" class="btn btn--ghost" type="button">Nạp PP-OCRv5</button>
+        </div>
+        <p class="hint" id="testHint"></p>
+      </section>
+
+      <!-- -------------------------------- LOG -------------------------------- -->
+      <section id="pane-log" class="pane">
+        <div class="row row--between">
+          <span class="hint">60 lần gần nhất</span>
+          <button id="clearLog" class="btn btn--ghost btn--small" type="button">Xoá</button>
+        </div>
+        <ul id="logList" class="log"></ul>
+      </section>
+    </main>
+
+    <footer class="bottom">
+      <span id="version"></span>
+      <a href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">Lấy API key</a>
+    </footer>
+
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>
